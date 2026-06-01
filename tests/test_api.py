@@ -96,3 +96,58 @@ def test_send_message_invalid_thread_does_not_create_workspace(tmp_path):
 
     assert response.status_code == 404
     assert app.state.container.workspaces._workspaces == {}
+
+
+def test_send_message_model_connection_error_returns_502(tmp_path):
+    app = create_app(
+        Settings(
+            model_provider="fake",
+            model_name="fake",
+            database_url="memory",
+            local_storage_dir=tmp_path,
+        )
+    )
+    client = TestClient(app)
+
+    created = client.post("/threads", json={"title": "demo"})
+    thread_id = created.json()["id"]
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("openai.APIConnectionError: Connection error. CERTIFICATE_VERIFY_FAILED")
+
+    app.state.container.chat_service.handle_message = _boom
+
+    res = client.post(f"/threads/{thread_id}/messages", json={"content": "안녕"})
+
+    assert res.status_code == 502
+    assert "연결에 실패" in res.json()["detail"]
+
+
+def test_send_message_non_runtime_model_connection_error_returns_502(tmp_path):
+    app = create_app(
+        Settings(
+            model_provider="fake",
+            model_name="fake",
+            database_url="memory",
+            local_storage_dir=tmp_path,
+        )
+    )
+    client = TestClient(app)
+
+    created = client.post("/threads", json={"title": "demo"})
+    thread_id = created.json()["id"]
+
+    class APIConnectionError(Exception):
+        pass
+
+    APIConnectionError.__module__ = "openai"
+
+    def _boom(*args, **kwargs):
+        raise APIConnectionError("Connection error.")
+
+    app.state.container.chat_service.handle_message = _boom
+
+    res = client.post(f"/threads/{thread_id}/messages", json={"content": "안녕"})
+
+    assert res.status_code == 502
+    assert "모델 제공자" in res.json()["detail"]

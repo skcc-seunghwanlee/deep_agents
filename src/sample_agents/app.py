@@ -120,6 +120,29 @@ def _approval_dict(approval: ApprovalRequest | None) -> dict | None:
     return data
 
 
+def _is_model_connection_error(exc: BaseException) -> bool:
+    text = f"{exc.__class__.__module__}.{exc.__class__.__name__}: {exc}"
+    return any(
+        keyword in text
+        for keyword in (
+            "APIConnectionError",
+            "CERTIFICATE_VERIFY_FAILED",
+            "Connection error",
+            "ConnectError",
+            "ReadTimeout",
+            "ConnectTimeout",
+            "RemoteProtocolError",
+        )
+    )
+
+
+def _model_connection_detail() -> str:
+    return (
+        "모델 제공자(OpenAI/Ollama) 연결에 실패했습니다. "
+        "네트워크, 프록시, SSL 인증서 체인, OPENAI_API_KEY, provider extra 설치 상태를 확인한 뒤 다시 시도하세요."
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     container = AppContainer(settings)
@@ -209,7 +232,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
+            if _is_model_connection_error(exc):
+                raise HTTPException(status_code=502, detail=_model_connection_detail()) from exc
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            if _is_model_connection_error(exc):
+                raise HTTPException(status_code=502, detail=_model_connection_detail()) from exc
+            raise
 
     @app.post(
         "/threads/{thread_id}/attachments",

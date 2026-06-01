@@ -45,6 +45,73 @@ export OLLAMA_BASE_URL=http://localhost:11434
 uvicorn main:app --reload
 ```
 
+
+### macOS/zsh에서 venv가 활성화됐는데 시스템 Python으로 설치되는 경우
+
+프롬프트에 `(.venv)`가 보여도 `python` alias가 `python3`로 잡혀 있으면 venv가 아니라 Homebrew Python(`/usr/local/...`)에 패키지가 설치될 수 있습니다. 이 경우 `cffi` 같은 brew 관리 패키지를 pip가 제거하려다 `uninstall-no-record-file` 오류가 납니다.
+
+```bash
+# venv Python을 실제로 쓰는지 확인합니다. 경로가 .venv/bin/python이어야 합니다.
+which python
+python -c "import sys; print(sys.executable)"
+
+# alias가 보이면 현재 셸에서 해제하거나, 항상 venv Python을 직접 호출합니다.
+unalias python 2>/dev/null || true
+./.venv/bin/python -m pip install -U pip
+./.venv/bin/python -m pip install -e ".[openai]"
+./.venv/bin/python -m pip show openai langchain-openai deepagents
+
+# 같은 venv로 서버와 CLI를 실행합니다.
+./.venv/bin/python -m uvicorn main:app --reload
+./.venv/bin/python -m sample_agents.cli_chat
+```
+
+설치가 계속 꼬이면 venv를 새로 만들고 alias를 해제한 뒤 다시 설치합니다.
+
+```bash
+rm -rf .venv
+python3.11 -m venv .venv
+source .venv/bin/activate
+unalias python 2>/dev/null || true
+./.venv/bin/python -m pip install -U pip
+./.venv/bin/python -m pip install -e ".[openai]"
+```
+
+### OpenAI 호출 시 SSL 인증서 오류가 나는 경우
+
+`httpx.ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate`가 나면 패키지 설치는 끝났지만, 현재 venv의 Python이 OpenAI HTTPS 인증서 체인을 신뢰하지 못하는 상태입니다. 먼저 venv 기준 certifi 경로와 직접 HTTPS 호출을 확인합니다.
+
+```bash
+./.venv/bin/python - <<'PY'
+import certifi, httpx, ssl
+print("python ssl:", ssl.get_default_verify_paths())
+print("certifi:", certifi.where())
+print(httpx.get("https://api.openai.com/v1/models", timeout=10).status_code)
+PY
+```
+
+일반적인 macOS/Homebrew 환경에서는 certifi를 갱신하고 같은 값을 서버/CLI 실행 터미널에 export합니다.
+
+```bash
+./.venv/bin/python -m pip install -U certifi
+export SSL_CERT_FILE="$(./.venv/bin/python -c 'import certifi; print(certifi.where())')"
+export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
+./.venv/bin/python -m uvicorn main:app --reload
+```
+
+회사망, 보안 프록시, VPN, Zscaler/Charles/Fiddler 같은 TLS inspection 환경에서는 certifi만으로 해결되지 않을 수 있습니다. 이때는 회사 루트 CA PEM 파일을 받아서 아래처럼 지정해야 합니다.
+
+```bash
+export SSL_CERT_FILE=/path/to/company-root-ca.pem
+export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
+./.venv/bin/python - <<'PY'
+import httpx
+print(httpx.get("https://api.openai.com/v1/models", timeout=10).status_code)
+PY
+```
+
+이 확인 명령이 `401`을 출력하면 정상입니다. API key 없이 호출했기 때문에 인증 실패는 맞지만, TLS 연결은 성공했다는 뜻입니다. 그 다음 같은 터미널에서 `OPENAI_API_KEY`, `MODEL_PROVIDER=openai`, `MODEL_NAME`을 설정하고 서버를 재기동하세요.
+
 ## 로컬 실행 체크
 
 `http://127.0.0.1:8000/docs` 접속 시 `/openapi.json`에서 500 오류가 나면 `.env` 값 문제가 아니라 FastAPI dependency annotation 처리 문제일 수 있습니다. 최신 코드를 받은 뒤 아래처럼 확인하세요.

@@ -60,3 +60,49 @@ def test_agent_run_marks_failed_on_exception(tmp_path, monkeypatch):
 def test_subagents_include_system_prompt():
     assert DOCUMENT_READER["system_prompt"]
     assert RISK_REVIEWER["system_prompt"]
+
+
+def test_deep_agent_seeds_and_persists_files_state(tmp_path, monkeypatch):
+    settings = Settings(model_provider="openai", model_name="gpt-test", openai_api_key="test-key")
+    repo = InMemoryConversationRepository()
+    workspaces = WorkspaceRegistry()
+    thread = repo.create_thread()
+    AttachmentService(repo, LocalFileStorage(tmp_path), workspaces).attach_bytes(
+        thread.id,
+        "policy.md",
+        "# 정책\n개인정보 보관 기간".encode(),
+    )
+    captured = {}
+
+    class FakeDeepAgent:
+        def invoke(self, payload, config):
+            captured["payload"] = payload
+            captured["config"] = config
+            assert payload["files"]["/inputs/policy.md"] == "# 정책\n개인정보 보관 기간"
+            return {
+                "messages": [{"role": "assistant", "content": "검토 완료"}],
+                "files": {
+                    "/inputs/policy.md": payload["files"]["/inputs/policy.md"],
+                    "/outputs/summary.md": "# Summary\n\n- 개인정보 보관 기간",
+                    "outputs/risks.md": "# Risks\n\n- 보관 기간 확인 필요",
+                },
+            }
+
+    class FakeDeepAgentFactory:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def create(self, tools=None):
+            return FakeDeepAgent()
+
+    monkeypatch.setattr("sample_agents.services.agent_service.DeepAgentFactory", FakeDeepAgentFactory)
+    chat = ChatService(repo, AgentService(settings, repo, workspaces, MockSearchProvider()))
+
+    message, response = chat.handle_message(thread.id, "첨부 문서 검토해줘")
+
+    assert captured["config"] == {"configurable": {"thread_id": thread.id}}
+    assert message.content == "검토 완료"
+    assert response.generated_files == ["/outputs/risks.md", "/outputs/summary.md"]
+    workspace = workspaces.for_thread(thread.id)
+    assert workspace.read("/outputs/summary.md") == "# Summary\n\n- 개인정보 보관 기간"
+    assert workspace.read("/outputs/risks.md") == "# Risks\n\n- 보관 기간 확인 필요"
