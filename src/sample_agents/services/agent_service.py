@@ -50,21 +50,57 @@ class AgentService:
         return response
 
     def _run_deep_agent(self, thread_id: str, user_content: str, workspace: AgentWorkspace) -> AgentResponse:
-        workspace_context = "\n".join(
-            f"{path}:\n{workspace.read(path) or ''}" for path in workspace.list_paths() if path.startswith("/inputs/")
-        )
+        initial_files = self._workspace_files(workspace)
+        input_paths = [path for path in initial_files if path.startswith("/inputs/")]
         prompt = (
             f"User request: {user_content}\n\n"
-            f"Current workspace inputs:\n{workspace_context or '(no attached files)'}\n\n"
-            "Return a concise answer and mention any recommended output files."
+            f"Workspace input files available to read_file: {', '.join(input_paths) or '(no attached files)'}\n\n"
+            "Read attached files from /inputs before making document-grounded claims. "
+            "Write useful artifacts under /outputs and mention the generated paths."
         )
         agent = DeepAgentFactory(self.settings).create(tools=[])
         result = agent.invoke(
-            {"messages": [{"role": "user", "content": prompt}]},
+            {"messages": [{"role": "user", "content": prompt}], "files": initial_files},
             config={"configurable": {"thread_id": thread_id}},
         )
+        returned_files = self._extract_files_state(result)
+        generated_files = self._persist_returned_files(workspace, initial_files, returned_files)
         content = self._extract_agent_text(result)
-        return AgentResponse(content=content, plan=["deep agents 실행"], generated_files=[])
+        return AgentResponse(content=content, plan=["deep agents 실행"], generated_files=generated_files)
+
+    def _workspace_files(self, workspace: AgentWorkspace) -> dict[str, str]:
+        return {path: workspace.read(path) or "" for path in workspace.list_paths()}
+
+    def _extract_files_state(self, result: object) -> dict[str, str]:
+        if not isinstance(result, dict):
+            return {}
+        files = result.get("files")
+        if not isinstance(files, dict):
+            return {}
+        normalized: dict[str, str] = {}
+        for raw_path, raw_content in files.items():
+            path = str(raw_path).strip()
+            if not path:
+                continue
+            if not path.startswith("/"):
+                path = f"/{path}"
+            normalized[path] = raw_content if isinstance(raw_content, str) else str(raw_content)
+        return normalized
+
+    def _persist_returned_files(
+        self,
+        workspace: AgentWorkspace,
+        initial_files: dict[str, str],
+        returned_files: dict[str, str],
+    ) -> list[str]:
+        generated: list[str] = []
+        for path, content in sorted(returned_files.items()):
+            workspace.write(path, content)
+            if path.startswith("/inputs/"):
+                continue
+            if initial_files.get(path) != content:
+                generated.append(path)
+        return generated
 
     def _extract_agent_text(self, result: object) -> str:
         if isinstance(result, dict) and "messages" in result and result["messages"]:
