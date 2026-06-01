@@ -60,6 +60,16 @@ def _upload(base_url: str, thread_id: str, file_path: Path) -> dict:
     )
 
 
+def _print_workspace_files(base_url: str, thread_id: str) -> None:
+    files = _call(base_url, "GET", f"/threads/{thread_id}/workspace").get("files", [])
+    print("assistant> workspace files")
+    if not files:
+        print("  (아직 생성된 파일이 없습니다. 먼저 메시지를 보내 에이전트가 산출물을 만들게 하세요.)")
+        return
+    for path in files:
+        print(f"  - {path}")
+
+
 def _print_help() -> None:
     print(
         """\n사용 가능한 명령어:
@@ -116,16 +126,20 @@ def run(args: argparse.Namespace) -> int:
             continue
 
         if raw == "/files":
-            files = _call(base_url, "GET", f"/threads/{thread_id}/workspace").get("files", [])
-            print("assistant> workspace files")
-            for path in files:
-                print(f"  - {path}")
+            _print_workspace_files(base_url, thread_id)
             continue
 
         if raw.startswith("/read "):
-            path = raw.split(" ", 1)[1]
+            path = raw.split(" ", 1)[1].strip()
             query = urlencode({"path": path})
-            response = _call(base_url, "GET", f"/threads/{thread_id}/workspace/read?{query}")
+            try:
+                response = _call(base_url, "GET", f"/threads/{thread_id}/workspace/read?{query}")
+            except CliError as exc:
+                print(f"assistant> 파일을 읽을 수 없습니다: {path}")
+                print(f"detail> {exc}")
+                print("assistant> 현재 읽을 수 있는 경로는 아래 /files 결과를 확인하세요.")
+                _print_workspace_files(base_url, thread_id)
+                continue
             print(f"assistant> {response.get('path')}")
             print(response.get("content", ""))
             continue
