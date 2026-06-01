@@ -143,6 +143,26 @@ def _model_connection_detail() -> str:
     )
 
 
+def _is_model_quota_error(exc: BaseException) -> bool:
+    text = f"{exc.__class__.__module__}.{exc.__class__.__name__}: {exc}"
+    return any(
+        keyword in text
+        for keyword in (
+            "RateLimitError",
+            "insufficient_quota",
+            "rate_limit",
+            "exceeded your current quota",
+        )
+    )
+
+
+def _model_quota_detail() -> str:
+    return (
+        "모델 제공자(OpenAI/Ollama) 할당량 또는 결제 한도를 초과했습니다. "
+        "OpenAI 프로젝트/조직의 billing, usage limit, credit 상태를 확인하거나 다른 API key/project를 사용하세요."
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     container = AppContainer(settings)
@@ -218,11 +238,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: SendMessageRequest,
         container: Annotated[AppContainer, Depends(get_container)],
     ) -> AgentMessageResponse:
+        content = request.content.strip()
+        if not content:
+            raise HTTPException(status_code=400, detail="메시지 내용은 비어 있을 수 없습니다.")
         if container.repository.get_thread(thread_id) is None:
             raise HTTPException(status_code=404, detail=f"Thread not found: {thread_id}")
         try:
             container.attachment_service.hydrate_workspace(thread_id)
-            message, response = container.chat_service.handle_message(thread_id, request.content)
+            message, response = container.chat_service.handle_message(thread_id, content)
             return AgentMessageResponse(
                 message=_message_response(message),
                 plan=response.plan,
@@ -232,10 +255,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
+            if _is_model_quota_error(exc):
+                raise HTTPException(status_code=429, detail=_model_quota_detail()) from exc
             if _is_model_connection_error(exc):
                 raise HTTPException(status_code=502, detail=_model_connection_detail()) from exc
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
+            if _is_model_quota_error(exc):
+                raise HTTPException(status_code=429, detail=_model_quota_detail()) from exc
             if _is_model_connection_error(exc):
                 raise HTTPException(status_code=502, detail=_model_connection_detail()) from exc
             raise

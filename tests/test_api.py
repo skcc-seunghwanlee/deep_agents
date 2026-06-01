@@ -151,3 +151,53 @@ def test_send_message_non_runtime_model_connection_error_returns_502(tmp_path):
 
     assert res.status_code == 502
     assert "모델 제공자" in res.json()["detail"]
+
+
+def test_send_message_model_quota_error_returns_429(tmp_path):
+    app = create_app(
+        Settings(
+            model_provider="fake",
+            model_name="fake",
+            database_url="memory",
+            local_storage_dir=tmp_path,
+        )
+    )
+    client = TestClient(app)
+
+    created = client.post("/threads", json={"title": "demo"})
+    thread_id = created.json()["id"]
+
+    class RateLimitError(Exception):
+        pass
+
+    RateLimitError.__module__ = "openai"
+
+    def _boom(*args, **kwargs):
+        raise RateLimitError("Error code: 429 - insufficient_quota: You exceeded your current quota")
+
+    app.state.container.chat_service.handle_message = _boom
+
+    res = client.post(f"/threads/{thread_id}/messages", json={"content": "안녕"})
+
+    assert res.status_code == 429
+    assert "할당량" in res.json()["detail"]
+
+
+def test_send_message_blank_content_returns_400(tmp_path):
+    app = create_app(
+        Settings(
+            model_provider="fake",
+            model_name="fake",
+            database_url="memory",
+            local_storage_dir=tmp_path,
+        )
+    )
+    client = TestClient(app)
+
+    created = client.post("/threads", json={"title": "demo"})
+    thread_id = created.json()["id"]
+
+    res = client.post(f"/threads/{thread_id}/messages", json={"content": "   "})
+
+    assert res.status_code == 400
+    assert "비어" in res.json()["detail"]
