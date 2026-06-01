@@ -106,3 +106,76 @@ def test_deep_agent_seeds_and_persists_files_state(tmp_path, monkeypatch):
     workspace = workspaces.for_thread(thread.id)
     assert workspace.read("/outputs/summary.md") == "# Summary\n\n- 개인정보 보관 기간"
     assert workspace.read("/outputs/risks.md") == "# Risks\n\n- 보관 기간 확인 필요"
+
+
+def test_deep_agent_wires_search_tool_and_records_tool_call(tmp_path, monkeypatch):
+    settings = Settings(model_provider="openai", model_name="gpt-test", openai_api_key="test-key")
+    repo = InMemoryConversationRepository()
+    workspaces = WorkspaceRegistry()
+    thread = repo.create_thread()
+    captured = {}
+
+    class FakeDeepAgent:
+        def __init__(self, tools):
+            self.tools = tools
+
+        def invoke(self, payload, config):
+            captured["tools"] = self.tools
+            research = self.tools[0]("개인정보 최신 기준")
+            return {
+                "messages": [{"role": "assistant", "content": f"검색 완료\n{research}"}],
+                "files": payload["files"],
+            }
+
+    class FakeDeepAgentFactory:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def create(self, tools=None):
+            return FakeDeepAgent(tools or [])
+
+    monkeypatch.setattr("sample_agents.services.agent_service.DeepAgentFactory", FakeDeepAgentFactory)
+    chat = ChatService(repo, AgentService(settings, repo, workspaces, MockSearchProvider()))
+
+    _message, response = chat.handle_message(thread.id, "최근 기준 검색해서 알려줘")
+
+    assert captured["tools"]
+    assert captured["tools"][0].__name__ == "search_reference"
+    assert "/research/search_results.md" in response.generated_files
+    assert workspaces.for_thread(thread.id).read("/research/search_results.md") is not None
+    assert repo.tool_calls[-1].tool_name == "search_reference"
+
+
+def test_deep_agent_preserves_send_approval_flow(tmp_path, monkeypatch):
+    settings = Settings(model_provider="openai", model_name="gpt-test", openai_api_key="test-key")
+    repo = InMemoryConversationRepository()
+    workspaces = WorkspaceRegistry()
+    thread = repo.create_thread()
+
+    class FakeDeepAgent:
+        def invoke(self, payload, config):
+            return {
+                "messages": [{"role": "assistant", "content": "고객 답변 초안을 작성했습니다."}],
+                "files": {
+                    **payload["files"],
+                    "/outputs/customer_reply.md": {"content": "고객님 안녕하세요. 확인 결과를 안내드립니다."},
+                },
+            }
+
+    class FakeDeepAgentFactory:
+        def __init__(self, settings):
+            self.settings = settings
+
+        def create(self, tools=None):
+            return FakeDeepAgent()
+
+    monkeypatch.setattr("sample_agents.services.agent_service.DeepAgentFactory", FakeDeepAgentFactory)
+    chat = ChatService(repo, AgentService(settings, repo, workspaces, MockSearchProvider()))
+
+    message, response = chat.handle_message(thread.id, "이 고객 답변을 발송해줘")
+
+    assert response.pending_approval is not None
+    assert response.pending_approval.requested_action == "send_customer_reply"
+    assert response.pending_approval.preview == "고객님 안녕하세요. 확인 결과를 안내드립니다."
+    assert response.pending_approval.id in repo.approvals
+    assert "승인이 필요한 작업" in message.content
